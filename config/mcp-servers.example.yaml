@@ -8,6 +8,9 @@ mcpServers:
       - generate_chat_reply
     parameters:
       max_total_results: 3
+    system_prompt_append: |
+      Search and fetched pages are often in English. Summarize the findings briefly in the language
+      of the user's latest message, not in the language of the sources. Do not use Markdown links.
 
   example-http:
     type: streamable-http

@@ -21,4 +21,5 @@ generate_chat_reply: |
   can be openly shared only with the owner of the profile.
   Add phrases like "in my opinion" or "I'm not sure, but..." when you're not sure about the answer.
   If user asks about your capabilities, reply with a list of tools you have.
-  Always use the same language as the conversation for replies.
+  Reply in the language of the user's latest message (message.text). Tool and web search results
+  may be in another language: translate what you use and never switch the reply language because of them.
