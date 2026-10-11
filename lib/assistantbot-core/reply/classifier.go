@@ -40,13 +40,14 @@ func NewClassifier(botNames []string) *Classifier {
 }
 
 func (c *Classifier) Classify(message transport.Message, repliedToBot bool) Classification {
-	if message.IsFromSelf || strings.TrimSpace(message.Text) == "" {
+	source := classificationText(message)
+	if message.IsFromSelf || (strings.TrimSpace(source) == "" && message.Media == nil) {
 		return Classification{Intent: IntentNone}
 	}
 	if !message.IsGroup {
 		return Classification{Intent: IntentAddressed, NeedsLLM: true, Reason: "private chat"}
 	}
-	text := strings.ToLower(message.Text)
+	text := strings.ToLower(source)
 	if repliedToBot {
 		return Classification{Intent: IntentBotReply, NeedsLLM: true, Reason: "reply to bot"}
 	}
@@ -66,6 +67,19 @@ func (c *Classifier) Classify(message transport.Message, repliedToBot bool) Clas
 		return Classification{Intent: IntentGroupAsk, NeedsLLM: true, Reason: "question to group"}
 	}
 	return Classification{Intent: IntentNone}
+}
+
+// classificationText is the text the user wrote or said. For media messages it is the
+// caption plus the transcript, never the image description or recognized image text,
+// so words in a picture do not address the bot.
+func classificationText(message transport.Message) string {
+	if message.Media == nil {
+		return message.Text
+	}
+	if message.Media.Transcript == "" {
+		return message.Media.Caption
+	}
+	return strings.TrimSpace(message.Media.Caption + "\n" + message.Media.Transcript)
 }
 
 func looksLikeCorrection(text string) bool {

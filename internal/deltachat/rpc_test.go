@@ -3,6 +3,7 @@ package deltachat
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/AntonTyutin/assistantbot-core/transport"
@@ -142,4 +143,30 @@ func TestRPCClientUnsupportedActions(t *testing.T) {
 
 func isUnsupportedCapability(err error) bool {
 	return errors.Is(err, transport.ErrUnsupportedCapability)
+}
+
+func TestConvertAttachments(t *testing.T) {
+	file := "/data/blobs/voice.ogg"
+	mime := "audio/ogg"
+	cases := []struct {
+		name string
+		msg  chatmail.Message
+		want []transport.Attachment
+	}{
+		{"voice", chatmail.Message{ViewType: chatmail.ViewtypeVoice, File: &file, FileMime: &mime, FileBytes: 42, DownloadState: chatmail.DownloadStateDone},
+			[]transport.Attachment{{Kind: transport.AttachmentAudio, Path: file, MimeType: mime, Size: 42}}},
+		{"image", chatmail.Message{ViewType: chatmail.ViewtypeImage, File: &file, DownloadState: chatmail.DownloadStateDone},
+			[]transport.Attachment{{Kind: transport.AttachmentImage, Path: file}}},
+		{"not downloaded", chatmail.Message{ViewType: chatmail.ViewtypeVoice, File: &file, DownloadState: chatmail.DownloadStateAvailable}, nil},
+		{"gif", chatmail.Message{ViewType: chatmail.ViewtypeGif, File: &file, DownloadState: chatmail.DownloadStateDone}, nil},
+		{"text", chatmail.Message{ViewType: chatmail.ViewtypeText}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := convertAttachments(tc.msg)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
 }

@@ -15,6 +15,52 @@ type Message struct {
 	IsFromSelf bool      `json:"is_from_self"`
 	ReplyToID  string    `json:"reply_to_id,omitempty"`
 	SentAt     time.Time `json:"sent_at"`
+	// Attachments are set by the transport. They hold local file paths, so they are never serialized.
+	Attachments []Attachment `json:"-"`
+	// Media is set by core media enrichment, not by transports.
+	Media *MediaInfo `json:"media,omitempty"`
+}
+
+type AttachmentKind string
+
+const (
+	AttachmentImage AttachmentKind = "image"
+	AttachmentAudio AttachmentKind = "audio"
+)
+
+type Attachment struct {
+	Kind     AttachmentKind
+	Path     string
+	MimeType string
+	FileName string
+	Size     int64
+}
+
+// Image classes returned by image classification.
+const (
+	ImageClassTextPage     = "text_page"
+	ImageClassAnnouncement = "announcement"
+	ImageClassMeme         = "meme"
+	ImageClassOther        = "other"
+)
+
+type ImageAnalysis struct {
+	Class       string `json:"class"`
+	Description string `json:"description,omitempty"`
+	// Text is the page summary for text_page and the full text for announcement.
+	Text string `json:"text,omitempty"`
+}
+
+// MediaInfo is the result of media enrichment for one attachment.
+type MediaInfo struct {
+	Kind       AttachmentKind `json:"kind"`
+	Caption    string         `json:"caption,omitempty"`
+	Transcript string         `json:"transcript,omitempty"`
+	Image      *ImageAnalysis `json:"image,omitempty"`
+	// Failed means the attachment could not be analyzed (error, too large).
+	Failed bool `json:"failed,omitempty"`
+	// Skipped means analysis was not needed (image in a group not addressed to the bot).
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 type OutboundMessage struct {

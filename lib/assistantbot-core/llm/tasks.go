@@ -8,6 +8,8 @@ const (
 	TaskUpdateProfile        = prompts.TaskUpdateProfile
 	TaskUpdateTopic          = prompts.TaskUpdateTopic
 	TaskClassifyMessageTopic = prompts.TaskClassifyMessageTopic
+	TaskClassifyImage        = prompts.TaskClassifyImage
+	TaskTranscribeAudio      = prompts.TaskTranscribeAudio
 	TaskChatWithTools        = "chat_with_tools"
 )
 

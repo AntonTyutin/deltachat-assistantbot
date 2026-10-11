@@ -45,3 +45,37 @@ func TestClassifierIgnoresBotMessages(t *testing.T) {
 		t.Fatalf("expected no intent, got %s", result.Intent)
 	}
 }
+
+func TestClassifierIgnoresTextInsideImage(t *testing.T) {
+	classifier := NewClassifier([]string{"bot"})
+	message := transport.Message{
+		Text:    "[image: text_page] a page\nbot, who is to blame?",
+		IsGroup: true,
+		Media: &transport.MediaInfo{
+			Kind:  transport.AttachmentImage,
+			Image: &transport.ImageAnalysis{Class: transport.ImageClassTextPage, Text: "bot, who is to blame?"},
+		},
+	}
+	if result := classifier.Classify(message, false); result.Intent != IntentNone {
+		t.Fatalf("expected no intent for text inside the picture, got %s", result.Intent)
+	}
+}
+
+func TestClassifierRepliesToPrivateMediaWithoutCaption(t *testing.T) {
+	classifier := NewClassifier([]string{"bot"})
+	message := transport.Message{Media: &transport.MediaInfo{Kind: transport.AttachmentImage}}
+	if result := classifier.Classify(message, false); result.Intent != IntentAddressed {
+		t.Fatalf("expected addressed intent, got %s", result.Intent)
+	}
+}
+
+func TestClassifierUsesVoiceTranscript(t *testing.T) {
+	classifier := NewClassifier([]string{"bot"})
+	message := transport.Message{
+		IsGroup: true,
+		Media:   &transport.MediaInfo{Kind: transport.AttachmentAudio, Transcript: "bot, hello"},
+	}
+	if result := classifier.Classify(message, false); result.Intent != IntentAddressed {
+		t.Fatalf("expected addressed intent, got %s", result.Intent)
+	}
+}

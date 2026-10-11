@@ -6,6 +6,7 @@ import "time"
 const (
 	MethodCompleteJSON       = "complete_json"
 	MethodChatCompletion     = "chat_completion"
+	MethodCompleteJSONMedia  = "complete_json_media"
 	ReplyPathJSON            = "json"
 	ReplyPathMCPTools        = "mcp_tools"
 	ReplyPathOpenRouterTools = "openrouter_tools"

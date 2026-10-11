@@ -35,7 +35,17 @@ type Config struct {
 	MCPConfigWarnings          []string
 	MetricsAddr                string
 	LLMPromptsFile             string
+	MediaMaxBytes              int64
+	MediaTimeout               time.Duration
+	TranscriptLabel            string
 }
+
+// Default models for media tasks unless LLM_MODEL_VISION / LLM_MODEL_TRANSCRIBE override them.
+// They must accept image and audio input respectively.
+const (
+	DefaultVisionModel     = "google/gemini-2.5-flash"
+	DefaultTranscribeModel = "google/gemini-3.8-flash"
+)
 
 func FromEnv() (Config, error) {
 	mcpServers, mcpWarnings := mcpclient.LoadMCPServersFromFile()
@@ -64,6 +74,9 @@ func FromEnv() (Config, error) {
 		MCPConfigWarnings:          mcpWarnings,
 		MetricsAddr:                strings.TrimSpace(os.Getenv("ASSISTANT_BOT_METRICS_ADDR")),
 		LLMPromptsFile:             strings.TrimSpace(os.Getenv("ASSISTANT_BOT_LLM_PROMPTS_FILE")),
+		MediaMaxBytes:              int64(envInt("MEDIA_MAX_BYTES", 10<<20)),
+		MediaTimeout:               time.Duration(envInt("MEDIA_TIMEOUT_SECONDS", 120)) * time.Second,
+		TranscriptLabel:            env("TRANSCRIPT_LABEL", "Voice message transcript"),
 	}
 	return cfg, nil
 }
@@ -144,6 +157,8 @@ func llmTaskModels() map[string]string {
 	setTasks(os.Getenv("LLM_MODEL_REPLY"), "generate_chat_reply")
 	setTasks(os.Getenv("LLM_MODEL_TOPIC"), "update_chat_topic", "classify_message_topic")
 	setTasks(os.Getenv("LLM_MODEL_PROFILE"), "update_participant_profile")
+	setTasks(env("LLM_MODEL_VISION", DefaultVisionModel), "classify_image")
+	setTasks(env("LLM_MODEL_TRANSCRIBE", DefaultTranscribeModel), "transcribe_audio")
 	return models
 }
 
@@ -185,6 +200,8 @@ func llmTaskMaxCompletionTokens() map[string]int {
 	setTasks(os.Getenv("LLM_MAX_COMPLETION_TOKENS_REPLY"), "generate_chat_reply")
 	setTasks(os.Getenv("LLM_MAX_COMPLETION_TOKENS_TOPIC"), "update_chat_topic", "classify_message_topic")
 	setTasks(os.Getenv("LLM_MAX_COMPLETION_TOKENS_PROFILE"), "update_participant_profile")
+	setTasks(os.Getenv("LLM_MAX_COMPLETION_TOKENS_VISION"), "classify_image")
+	setTasks(os.Getenv("LLM_MAX_COMPLETION_TOKENS_TRANSCRIBE"), "transcribe_audio")
 	return limits
 }
 

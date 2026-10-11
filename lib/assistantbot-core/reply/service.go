@@ -63,23 +63,20 @@ func NewService(memoryReader MemoryReader, llmClient llm.Client, promptReg *prom
 }
 
 func (s *Service) Decide(ctx context.Context, message transport.Message, topic storage.Topic) (*transport.OutboundMessage, Classification, error) {
-	repliedToBot := false
-	if message.ReplyToID != "" {
-		recent, err := s.memory.RecentMessages(ctx, message.ChatID, s.recentLimit)
-		if err != nil {
-			return nil, Classification{}, err
-		}
-		for _, recentMessage := range recent {
-			if recentMessage.ID == message.ReplyToID && recentMessage.IsFromSelf {
-				repliedToBot = true
-				break
-			}
-		}
+	classification, err := s.classify(ctx, message)
+	if err != nil {
+		return nil, Classification{}, err
 	}
-
-	classification := s.classifier.Classify(message, repliedToBot)
 	if classification.Intent == IntentNone {
 		return nil, classification, nil
+	}
+	if message.Media != nil && message.Media.Failed {
+		s.logger.WarnContext(ctx, "reply skipped: media analysis failed",
+			"chat_id", message.ChatID,
+			"message_id", message.ID,
+			"intent", classification.Intent,
+		)
+		return failureOutbound(message), classification, nil
 	}
 	reply, err := s.generate(ctx, message, topic, classification)
 	if err != nil {
@@ -101,6 +98,33 @@ func (s *Service) Decide(ctx context.Context, message transport.Message, topic s
 		return nil, classification, nil
 	}
 	return outboundMessage(message, reply, replyToID(message)), classification, nil
+}
+
+// Addressed reports whether the bot would reply to message, using the same rules as Decide.
+// Media enrichment uses it to skip image analysis for group images not meant for the bot.
+func (s *Service) Addressed(ctx context.Context, message transport.Message) (bool, error) {
+	classification, err := s.classify(ctx, message)
+	if err != nil {
+		return false, err
+	}
+	return classification.Intent != IntentNone, nil
+}
+
+func (s *Service) classify(ctx context.Context, message transport.Message) (Classification, error) {
+	repliedToBot := false
+	if message.ReplyToID != "" {
+		recent, err := s.memory.RecentMessages(ctx, message.ChatID, s.recentLimit)
+		if err != nil {
+			return Classification{}, err
+		}
+		for _, recentMessage := range recent {
+			if recentMessage.ID == message.ReplyToID && recentMessage.IsFromSelf {
+				repliedToBot = true
+				break
+			}
+		}
+	}
+	return s.classifier.Classify(message, repliedToBot), nil
 }
 
 func replyToID(message transport.Message) string {

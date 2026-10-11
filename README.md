@@ -135,7 +135,19 @@ Task-specific variables (same fallback-list format):
 - `LLM_MODEL_REPLY` — user-facing replies
 - `LLM_MODEL_TOPIC` — topic updates and classification
 - `LLM_MODEL_PROFILE` — participant profile updates
+- `LLM_MODEL_VISION` — image classification (`classify_image`); default `google/gemini-2.5-flash`
+- `LLM_MODEL_TRANSCRIBE` — voice transcription (`transcribe_audio`); default `google/gemini-3.8-flash`
 
-Token limits: `LLM_MAX_COMPLETION_TOKENS` (fallback, default 2048) and optional per-task overrides `LLM_MAX_COMPLETION_TOKENS_REPLY`, `LLM_MAX_COMPLETION_TOKENS_TOPIC`, `LLM_MAX_COMPLETION_TOKENS_PROFILE` (see `.env.example`). Reply generation with memory/MCP tools should use the global fallback or at least ~1024 tokens; very low reply limits truncate JSON replies.
+The media models must accept image and audio input; they do not fall back to `LLM_MODEL_DEFAULT`.
+
+Token limits: `LLM_MAX_COMPLETION_TOKENS` (fallback, default 2048) and optional per-task overrides `LLM_MAX_COMPLETION_TOKENS_REPLY`, `LLM_MAX_COMPLETION_TOKENS_TOPIC`, `LLM_MAX_COMPLETION_TOKENS_PROFILE`, `LLM_MAX_COMPLETION_TOKENS_VISION`, `LLM_MAX_COMPLETION_TOKENS_TRANSCRIBE` (see `.env.example`). Reply generation with memory/MCP tools should use the global fallback or at least ~1024 tokens; very low reply limits truncate JSON replies.
 
 Prometheus histogram `dc_assistantbot_llm_prompt_part_bytes` records UTF-8 byte sizes per task and part: `system` (YAML task prompt), `tools` (system append from MCP and memory tools), `tools_definitions` (serialized tool definitions), `user` (initial user message).
+
+## Images and voice messages
+
+- **Images** (photos, stickers) are analyzed in private chats always, and in groups only when the caption names the bot or the message replies to the bot. The model classifies the picture: a text page gets a summary, an announcement gets its full text, a meme gets a joke, anything else gets a description. GIFs are ignored.
+- **Voice and audio messages** are always transcribed. The bot posts the transcript as a separate message starting with `TRANSCRIPT_LABEL` (default `Voice message transcript`), quoting the original, and then replies if the message was addressed to the bot.
+- Media is sent to the LLM once. Chat memory keeps only text: the caption, a marker line (`[image: <class>] <description>` or `[voice] <transcript>`), and the page summary or announcement text.
+- Attachments over `MEDIA_MAX_BYTES` (default 10 MiB) are not analyzed; when addressed the bot replies with 😵. Media requests use `MEDIA_TIMEOUT_SECONDS` (default 120) instead of `HTTP_TIMEOUT_SECONDS`.
+- Add the `classify_image` and `transcribe_audio` prompts and the media rules for `generate_chat_reply` from [`config/llm-prompts.example.yaml`](config/llm-prompts.example.yaml) to your prompts file.

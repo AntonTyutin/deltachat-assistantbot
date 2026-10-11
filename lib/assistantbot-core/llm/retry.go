@@ -17,7 +17,8 @@ const (
 )
 
 func isReplyTask(task string) bool {
-	return task == TaskGenerateChatReply
+	// Media tasks run on the reply path, so they use the shorter reply retry policy.
+	return task == TaskGenerateChatReply || task == TaskClassifyImage || task == TaskTranscribeAudio
 }
 
 func retryPolicyForTask(task string) (maxAttempts int, baseDelay time.Duration) {

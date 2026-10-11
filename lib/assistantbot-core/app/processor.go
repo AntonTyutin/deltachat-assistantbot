@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 
+	"github.com/AntonTyutin/assistantbot-core/media"
 	"github.com/AntonTyutin/assistantbot-core/tracing"
 	"github.com/AntonTyutin/assistantbot-core/transport"
 )
@@ -29,6 +31,19 @@ type messageState struct {
 	runCancel    context.CancelCauseFunc
 	memoryCancel context.CancelCauseFunc
 	replyCancel  context.CancelCauseFunc
+
+	// Media enrichment result for the attachment identified by mediaKey. It survives
+	// revisions (caption edits) so the same file is not sent to the LLM twice.
+	mediaKey       string
+	mediaInfo      *transport.MediaInfo
+	transcriptSent bool
+	// sent holds bot messages sent before the reply (the transcript), stored in memory with it.
+	sent []sentOutbound
+}
+
+type sentOutbound struct {
+	message transport.OutboundMessage
+	id      string
 }
 
 func newMessageProcessor() *messageProcessor {
@@ -88,17 +103,19 @@ func (p *messageProcessor) begin(parent context.Context, message transport.Messa
 	return runCtx, release, st
 }
 
-func (p *messageProcessor) onUpdated(message transport.Message) {
+// onUpdated applies an update to a message that is being processed. It reports false when
+// no processing is running for the message.
+func (p *messageProcessor) onUpdated(message transport.Message) bool {
 	key := messageKey(message.ChatID, message.ID)
 	raw, ok := p.states.Load(key)
 	if !ok {
-		return
+		return false
 	}
 	st := raw.(*messageState)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.deleted {
-		return
+		return true
 	}
 	st.message = message
 	st.revision++
@@ -110,6 +127,7 @@ func (p *messageProcessor) onUpdated(message transport.Message) {
 		st.replyCancel(errMessageUpdated)
 		st.replyCancel = nil
 	}
+	return true
 }
 
 func (p *messageProcessor) onDeleted(chatID, messageID string) {
@@ -135,10 +153,59 @@ func (p *messageProcessor) onDeleted(chatID, messageID string) {
 	}
 }
 
+// snapshot returns the current message revision. When the message attachment was already
+// analyzed, the result is applied with the current caption.
 func (p *messageProcessor) snapshot(st *messageState) (transport.Message, uint64, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	return st.message, st.revision, st.deleted
+	message := st.message
+	if st.mediaInfo != nil {
+		if attachment, ok := media.Primary(message); ok && media.Key(message, attachment) == st.mediaKey {
+			info := *st.mediaInfo
+			info.Caption = strings.TrimSpace(message.Text)
+			message = media.Apply(message, info)
+		}
+	}
+	return message, st.revision, st.deleted
+}
+
+func (p *messageProcessor) setMedia(st *messageState, key string, info transport.MediaInfo) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.mediaKey = key
+	st.mediaInfo = &info
+}
+
+// claimTranscript reports whether the caller should send the transcript; true only once per message.
+func (p *messageProcessor) claimTranscript(st *messageState) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.transcriptSent {
+		return false
+	}
+	st.transcriptSent = true
+	return true
+}
+
+// unclaimTranscript allows a retry after a failed transcript send.
+func (p *messageProcessor) unclaimTranscript(st *messageState) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.transcriptSent = false
+}
+
+func (p *messageProcessor) addSent(st *messageState, sent sentOutbound) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.sent = append(st.sent, sent)
+}
+
+func (p *messageProcessor) takeSent(st *messageState) []sentOutbound {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sent := st.sent
+	st.sent = nil
+	return sent
 }
 
 // memoryContext returns a context for one memory attempt. A message update cancels the

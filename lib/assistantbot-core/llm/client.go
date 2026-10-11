@@ -33,6 +33,7 @@ type OpenRouterClient struct {
 	baseURL                string
 	apiKey                 string
 	httpClient             *http.Client
+	mediaHTTPClient        *http.Client
 	client                 *openai.Client
 	logger                 *slog.Logger
 	recorder               metrics.Recorder
@@ -110,6 +111,10 @@ type chatCompletionRequestBody struct {
 }
 
 func (c *OpenRouterClient) createChatCompletionWithTools(ctx context.Context, body chatCompletionRequestBody) (openai.ChatCompletionResponse, error) {
+	return c.postChatCompletion(ctx, c.httpClient, body)
+}
+
+func (c *OpenRouterClient) postChatCompletion(ctx context.Context, httpClient *http.Client, body any) (openai.ChatCompletionResponse, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return openai.ChatCompletionResponse{}, fmt.Errorf("marshal chat completion request: %w", err)
@@ -121,7 +126,7 @@ func (c *OpenRouterClient) createChatCompletionWithTools(ctx context.Context, bo
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return openai.ChatCompletionResponse{}, err
 	}
@@ -270,17 +275,13 @@ func (c *OpenRouterClient) completeJSONWithModel(ctx context.Context, model, tas
 		c.mrec().RecordChatCompletion(task, model, metrics.MethodCompleteJSON, dur, nil, "empty_choices", u.PromptTokens, u.CompletionTokens, u.TotalTokens)
 		return nil, fmt.Errorf("llm response has no choices")
 	}
-	content := strings.TrimSpace(resp.Choices[0].Message.Content)
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
-	content = strings.TrimSuffix(content, "```")
-	content = strings.TrimSpace(content)
-	if !json.Valid([]byte(content)) {
+	content, ok := jsonContent(resp.Choices[0].Message.Content)
+	if !ok {
 		c.mrec().RecordChatCompletion(task, model, metrics.MethodCompleteJSON, dur, nil, "invalid_json", u.PromptTokens, u.CompletionTokens, u.TotalTokens)
 		return nil, fmt.Errorf("llm returned invalid JSON")
 	}
 	c.mrec().RecordChatCompletion(task, model, metrics.MethodCompleteJSON, dur, nil, "success", u.PromptTokens, u.CompletionTokens, u.TotalTokens)
-	return json.RawMessage(content), nil
+	return content, nil
 }
 
 func (c *OpenRouterClient) modelsForTask(task string) []string {

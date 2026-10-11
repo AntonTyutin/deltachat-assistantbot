@@ -2,6 +2,8 @@ package llm
 
 import (
 	"log/slog"
+	"net/http"
+	"time"
 
 	"github.com/AntonTyutin/assistantbot-core/llm/prompts"
 	"github.com/AntonTyutin/assistantbot-core/metrics"
@@ -34,6 +36,16 @@ func WithPrompts(reg *prompts.Registry) OpenRouterOption {
 	return func(c *OpenRouterClient) {
 		if reg != nil {
 			c.prompts = reg
+		}
+	}
+}
+
+// WithMediaTimeout sets the HTTP timeout for media requests (images, audio), which are
+// slower than text requests. Zero or negative values keep the default client timeout.
+func WithMediaTimeout(timeout time.Duration) OpenRouterOption {
+	return func(c *OpenRouterClient) {
+		if timeout > 0 {
+			c.mediaHTTPClient = &http.Client{Timeout: timeout}
 		}
 	}
 }

@@ -6,6 +6,8 @@ const (
 	TaskUpdateProfile        = "update_participant_profile"
 	TaskUpdateTopic          = "update_chat_topic"
 	TaskClassifyMessageTopic = "classify_message_topic"
+	TaskClassifyImage        = "classify_image"
+	TaskTranscribeAudio      = "transcribe_audio"
 )
 
 // YAMLTaskIDs returns prompts file task keys.
@@ -15,6 +17,8 @@ func YAMLTaskIDs() []string {
 		TaskUpdateProfile,
 		TaskUpdateTopic,
 		TaskClassifyMessageTopic,
+		TaskClassifyImage,
+		TaskTranscribeAudio,
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/AntonTyutin/assistantbot-core/llm"
 	"github.com/AntonTyutin/assistantbot-core/llm/prompts"
 	"github.com/AntonTyutin/assistantbot-core/mcpclient"
+	"github.com/AntonTyutin/assistantbot-core/media"
 	"github.com/AntonTyutin/assistantbot-core/memory"
 	"github.com/AntonTyutin/assistantbot-core/metrics"
 	"github.com/AntonTyutin/assistantbot-core/reply"
@@ -91,6 +92,7 @@ func NewFromConfig(ctx context.Context, cfg config.Config, logger *slog.Logger) 
 		llm.WithPrompts(promptReg),
 		llm.WithRecorder(recorder),
 		llm.WithRetryBackoffMultiplier(cfg.LLMRetryBackoffMultiplier),
+		llm.WithMediaTimeout(cfg.MediaTimeout),
 	)
 	embedder := llm.NewOpenAICompatibleEmbedder(
 		cfg.LLMBaseURL,
@@ -130,7 +132,8 @@ func NewFromConfig(ctx context.Context, cfg config.Config, logger *slog.Logger) 
 		Logger:           logger,
 	})
 	replyService := reply.NewService(memoryPipeline, llmClient, promptReg, cfg.BotNames, mcpReg, logger, recorder, cfg.RecentMessagesLimit)
-	bot := app.New(deltachatClient, memoryPipeline, replyService, logger, recorder)
+	mediaEnricher := media.NewEnricher(llmClient, cfg.MediaMaxBytes)
+	bot := app.New(deltachatClient, memoryPipeline, replyService, logger, recorder, app.WithMedia(mediaEnricher, cfg.TranscriptLabel))
 
 	go func() {
 		err := scheduler.RunReminders(ctx, cfg.ReminderPollInterval, logger, func(ctx context.Context, now time.Time) error {

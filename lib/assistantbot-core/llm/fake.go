@@ -25,3 +25,8 @@ func (c StaticClient) ChatWithTools(_ context.Context, task string, _ []openai.C
 	}
 	return "", fmt.Errorf("ChatWithTools not supported by StaticClient for task %q", task)
 }
+
+// CompleteJSONWithMedia returns the static response for task, like CompleteJSON.
+func (c StaticClient) CompleteJSONWithMedia(ctx context.Context, task string, input any, schema string, _ []MediaPart) (json.RawMessage, error) {
+	return c.CompleteJSON(ctx, task, input, schema)
+}

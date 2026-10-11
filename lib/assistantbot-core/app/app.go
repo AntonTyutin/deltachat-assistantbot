@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AntonTyutin/assistantbot-core/media"
 	"github.com/AntonTyutin/assistantbot-core/memory"
 	"github.com/AntonTyutin/assistantbot-core/metrics"
 	"github.com/AntonTyutin/assistantbot-core/reply"
@@ -22,21 +23,31 @@ type App struct {
 	recorder   metrics.Recorder
 	processor  *messageProcessor
 	chatMemory *chatMemoryLocker
+
+	media           *media.Enricher
+	transcriptLabel string
+	seenMedia       *seenSet
 }
 
-func New(messenger transport.Messenger, memoryPipeline *memory.Pipeline, replyService *reply.Service, logger *slog.Logger, recorder metrics.Recorder) *App {
+func New(messenger transport.Messenger, memoryPipeline *memory.Pipeline, replyService *reply.Service, logger *slog.Logger, recorder metrics.Recorder, opts ...Option) *App {
 	if recorder == nil {
 		recorder = metrics.Noop
 	}
-	return &App{
-		messenger:  messenger,
-		memory:     memoryPipeline,
-		replies:    replyService,
-		logger:     logger,
-		recorder:   recorder,
-		processor:  newMessageProcessor(),
-		chatMemory: newChatMemoryLocker(recorder),
+	a := &App{
+		messenger:       messenger,
+		memory:          memoryPipeline,
+		replies:         replyService,
+		logger:          logger,
+		recorder:        recorder,
+		processor:       newMessageProcessor(),
+		chatMemory:      newChatMemoryLocker(recorder),
+		transcriptLabel: DefaultTranscriptLabel,
+		seenMedia:       newSeenSet(),
 	}
+	for _, o := range opts {
+		o(a)
+	}
+	return a
 }
 
 // RunChatMemory enqueues fn on the per-chat prepare FIFO queue (fast path before reply).
@@ -79,6 +90,9 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 func (a *App) startMessageProcessing(parent context.Context, message transport.Message) {
+	// Mark the attachment before the goroutine starts, so an update event that arrives
+	// before begin() does not start a second run for the same file.
+	a.markMediaSeen(message)
 	go func() {
 		procCtx, release, state := a.processor.begin(parent, message)
 		defer release()
@@ -88,9 +102,15 @@ func (a *App) startMessageProcessing(parent context.Context, message transport.M
 	}()
 }
 
-func (a *App) handleMessageUpdated(_ context.Context, message transport.Message) error {
-	a.processor.onUpdated(message)
-	a.logger.Info("message update scheduled", "chat_id", message.ChatID, "message_id", message.ID)
+func (a *App) handleMessageUpdated(ctx context.Context, message transport.Message) error {
+	if a.processor.onUpdated(message) {
+		a.logger.Info("message update scheduled", "chat_id", message.ChatID, "message_id", message.ID)
+		return nil
+	}
+	if a.needsMediaProcessing(message) {
+		a.logger.Info("message media became available", "chat_id", message.ChatID, "message_id", message.ID)
+		a.startMessageProcessing(ctx, message)
+	}
 	return nil
 }
 
@@ -158,6 +178,15 @@ func (a *App) handleMessageProcessing(procCtx context.Context, state *messageSta
 		a.recorder.RecordInboundMessageHandle(result, time.Since(handleStart))
 	}()
 
+	defer func() {
+		// Store bot messages already sent (the transcript) even if processing failed later.
+		if err != nil && !isProcessingCancelled(err) {
+			if sent := a.processor.takeSent(state); len(sent) > 0 {
+				a.finishMessageMemory(procCtx, state, sent, !waitBackground)
+			}
+		}
+	}()
+
 	if _, _, deleted := a.processor.snapshot(state); deleted {
 		return errMessageDeleted
 	}
@@ -178,6 +207,12 @@ func (a *App) handleMessageProcessing(procCtx context.Context, state *messageSta
 		}
 
 		revBefore := revision
+		message, err = a.enrichMedia(procCtx, state, message)
+		if err != nil {
+			return err
+		}
+		a.sendTranscript(procCtx, state, message)
+
 		err = a.RunChatMemory(procCtx, message.ChatID, func(ctx context.Context) error {
 			var prepErr error
 			prepStart := time.Now()
@@ -241,28 +276,32 @@ func (a *App) handleMessageProcessing(procCtx context.Context, state *messageSta
 		a.logger.InfoContext(procCtx, "reply sent", "chat_id", outbound.ChatID, "message_id", replyID, "reply_to_id", outbound.ReplyToID)
 	}
 
+	sent := a.processor.takeSent(state)
+	if outbound != nil {
+		sent = append(sent, sentOutbound{message: *outbound, id: replyID})
+	}
 	background.Add(1)
 	go func() {
 		defer background.Done()
-		a.finishMessageMemory(procCtx, state, outbound, replyID, !waitBackground)
+		a.finishMessageMemory(procCtx, state, sent, !waitBackground)
 	}()
 
 	return nil
 }
 
-func (a *App) finishMessageMemory(procCtx context.Context, state *messageState, outbound *transport.OutboundMessage, replyID string, async bool) {
+func (a *App) finishMessageMemory(procCtx context.Context, state *messageState, sent []sentOutbound, async bool) {
 	message, _, deleted := a.processor.snapshot(state)
 	if deleted {
 		return
 	}
 	chatID := message.ChatID
-	if chatID == "" && outbound != nil {
-		chatID = outbound.ChatID
+	if chatID == "" && len(sent) > 0 {
+		chatID = sent[0].message.ChatID
 	}
 	bgCtx := tracing.WithParentTraceID(tracing.WithTraceID(procCtx, tracing.NewID()), tracing.TraceID(procCtx))
 	run := func() {
 		_ = a.chatMemory.runBackground(bgCtx, chatID, func(ctx context.Context) error {
-			a.finishMessageMemoryLocked(ctx, state, outbound, replyID)
+			a.finishMessageMemoryLocked(ctx, state, sent)
 			return nil
 		})
 	}
@@ -273,7 +312,7 @@ func (a *App) finishMessageMemory(procCtx context.Context, state *messageState, 
 	run()
 }
 
-func (a *App) finishMessageMemoryLocked(procCtx context.Context, state *messageState, outbound *transport.OutboundMessage, replyID string) {
+func (a *App) finishMessageMemoryLocked(procCtx context.Context, state *messageState, sent []sentOutbound) {
 	for {
 		message, revision, deleted := a.processor.snapshot(state)
 		if deleted {
@@ -313,32 +352,33 @@ func (a *App) finishMessageMemoryLocked(procCtx context.Context, state *messageS
 		break
 	}
 
-	if replyID == "" || outbound == nil {
-		return
-	}
-
-	message, _, deleted := a.processor.snapshot(state)
-	if deleted {
-		return
-	}
-	outboundStart := time.Now()
-	if _, err := a.memory.ProcessMessage(procCtx, transport.Message{
-		ID:         replyID,
-		ChatID:     outbound.ChatID,
-		SenderID:   "self",
-		Sender:     "Me",
-		Text:       outbound.Text,
-		IsGroup:    message.IsGroup,
-		IsFromSelf: true,
-		ReplyToID:  outbound.ReplyToID,
-		SentAt:     time.Now(),
-	}); err != nil {
-		a.logger.ErrorContext(procCtx, "background outbound message storage failed",
-			"chat_id", outbound.ChatID,
-			"message_id", replyID,
-			"error", err,
-		)
-	} else {
-		a.recorder.RecordMessagePhase(metrics.PhaseMemoryOutbound, time.Since(outboundStart))
+	for _, out := range sent {
+		if out.id == "" {
+			continue
+		}
+		message, _, deleted := a.processor.snapshot(state)
+		if deleted {
+			return
+		}
+		outboundStart := time.Now()
+		if _, err := a.memory.ProcessMessage(procCtx, transport.Message{
+			ID:         out.id,
+			ChatID:     out.message.ChatID,
+			SenderID:   "self",
+			Sender:     "Me",
+			Text:       out.message.Text,
+			IsGroup:    message.IsGroup,
+			IsFromSelf: true,
+			ReplyToID:  out.message.ReplyToID,
+			SentAt:     time.Now(),
+		}); err != nil {
+			a.logger.ErrorContext(procCtx, "background outbound message storage failed",
+				"chat_id", out.message.ChatID,
+				"message_id", out.id,
+				"error", err,
+			)
+		} else {
+			a.recorder.RecordMessagePhase(metrics.PhaseMemoryOutbound, time.Since(outboundStart))
+		}
 	}
 }

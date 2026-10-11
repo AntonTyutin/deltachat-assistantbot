@@ -258,15 +258,21 @@ func (c *RPCClient) SendMedia(context.Context, MediaMessage) (string, error) {
 // rpcMessagePayload loads get_message JSON without chatmail.Message's custom
 // UnmarshalJSON, which panics when "quote" is set (rpc-client-go v2.49.0 bug).
 type rpcMessagePayload struct {
-	ChatId            uint32           `json:"chatId"`
-	FromId            uint32           `json:"fromId"`
-	Id                uint32           `json:"id"`
-	ParentId          *uint32          `json:"parentId,omitempty"`
-	Sender            chatmail.Contact `json:"sender"`
-	Text              string           `json:"text"`
-	Timestamp         int64            `json:"timestamp"`
-	ReceivedTimestamp int64            `json:"receivedTimestamp"`
-	State             uint32           `json:"state"`
+	ChatId            uint32                 `json:"chatId"`
+	FromId            uint32                 `json:"fromId"`
+	Id                uint32                 `json:"id"`
+	ParentId          *uint32                `json:"parentId,omitempty"`
+	Sender            chatmail.Contact       `json:"sender"`
+	Text              string                 `json:"text"`
+	Timestamp         int64                  `json:"timestamp"`
+	ReceivedTimestamp int64                  `json:"receivedTimestamp"`
+	State             uint32                 `json:"state"`
+	ViewType          chatmail.Viewtype      `json:"viewType"`
+	File              *string                `json:"file,omitempty"`
+	FileBytes         uint64                 `json:"fileBytes"`
+	FileMime          *string                `json:"fileMime,omitempty"`
+	FileName          *string                `json:"fileName,omitempty"`
+	DownloadState     chatmail.DownloadState `json:"downloadState"`
 }
 
 func (c *RPCClient) loadMessage(accountID uint32, msgID uint32) (message Message, err error) {
@@ -293,6 +299,12 @@ func (c *RPCClient) loadMessage(accountID uint32, msgID uint32) (message Message
 		Timestamp:         payload.Timestamp,
 		ReceivedTimestamp: payload.ReceivedTimestamp,
 		State:             payload.State,
+		ViewType:          payload.ViewType,
+		File:              payload.File,
+		FileBytes:         payload.FileBytes,
+		FileMime:          payload.FileMime,
+		FileName:          payload.FileName,
+		DownloadState:     payload.DownloadState,
 	}
 	return convertMessage(msg, chat), nil
 }
@@ -478,16 +490,52 @@ func convertMessage(msg chatmail.Message, chat chatmail.BasicChat) Message {
 		sentAt = time.Unix(msg.ReceivedTimestamp, 0)
 	}
 	return Message{
-		ID:         strconv.FormatUint(uint64(msg.Id), 10),
-		ChatID:     strconv.FormatUint(uint64(msg.ChatId), 10),
-		SenderID:   strconv.FormatUint(uint64(msg.FromId), 10),
-		Sender:     contactName(msg.Sender),
-		Text:       msg.Text,
-		IsGroup:    chat.ChatType == chatmail.ChatTypeGroup || chat.ChatType == chatmail.ChatTypeMailinglist,
-		IsFromSelf: msg.FromId == chatmail.ContactSelf || msg.State >= chatmail.MsgStateOutPreparing,
-		ReplyToID:  replyToID,
-		SentAt:     sentAt,
+		ID:          strconv.FormatUint(uint64(msg.Id), 10),
+		ChatID:      strconv.FormatUint(uint64(msg.ChatId), 10),
+		SenderID:    strconv.FormatUint(uint64(msg.FromId), 10),
+		Sender:      contactName(msg.Sender),
+		Text:        msg.Text,
+		IsGroup:     chat.ChatType == chatmail.ChatTypeGroup || chat.ChatType == chatmail.ChatTypeMailinglist,
+		IsFromSelf:  msg.FromId == chatmail.ContactSelf || msg.State >= chatmail.MsgStateOutPreparing,
+		ReplyToID:   replyToID,
+		SentAt:      sentAt,
+		Attachments: convertAttachments(msg),
 	}
+}
+
+// convertAttachments maps a downloaded image or audio file to a transport attachment.
+// Messages still waiting for download-on-demand have no usable file yet; a later
+// MsgsChanged event delivers them again once downloaded.
+func convertAttachments(msg chatmail.Message) []transport.Attachment {
+	if msg.File == nil || strings.TrimSpace(*msg.File) == "" {
+		return nil
+	}
+	if msg.DownloadState != "" && msg.DownloadState != chatmail.DownloadStateDone {
+		return nil
+	}
+	var kind transport.AttachmentKind
+	switch msg.ViewType {
+	case chatmail.ViewtypeImage, chatmail.ViewtypeSticker:
+		kind = transport.AttachmentImage
+	case chatmail.ViewtypeVoice, chatmail.ViewtypeAudio:
+		kind = transport.AttachmentAudio
+	default:
+		return nil
+	}
+	return []transport.Attachment{{
+		Kind:     kind,
+		Path:     *msg.File,
+		MimeType: derefString(msg.FileMime),
+		FileName: derefString(msg.FileName),
+		Size:     int64(msg.FileBytes),
+	}}
+}
+
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func contactName(contact chatmail.Contact) string {
