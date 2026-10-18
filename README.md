@@ -105,6 +105,44 @@ Other commands:
 
 Any subset of `--name`, `--bio`, and `--photo` is allowed for `edit-profile`.
 
+List chats of the running bot (id, type, name), e.g. to find chat ids for notify targets:
+
+```sh
+./assistantbot list-chats            # table
+./assistantbot list-chats -o json    # JSON
+```
+
+`list-chats` is a client of the bot's internal admin API (see below), so the bot must be running and the command must run where that loopback address is reachable (in Docker: inside the bot container). Other CLI commands start their own RPC server and need the bot stopped.
+
+## Admin API
+
+The running bot serves an internal HTTP API on `ASSISTANT_BOT_ADMIN_ADDR` (default `127.0.0.1:8092`; it cannot be disabled). It has no authentication, so the bot refuses to start if the address is invalid or the host is not loopback. Do not publish this port. Stdio MCP servers run in the same container and can reach it too, but they already run as the bot user with access to its data.
+
+- `GET /api/chats` → `[{"id":12,"type":"group","name":"Home"}, ...]`
+
+## Notify API
+
+External systems (e.g. Home Assistant) can send notifications into preconfigured chats. The text and an optional file go to the chat as is, without the LLM, with an optional prefix `ASSISTANT_BOT_NOTIFY_PREFIX` (default none, e.g. `🏠`).
+
+Enable it with:
+
+- `ASSISTANT_BOT_NOTIFY_ADDR` — listen address, e.g. `:8091` (empty = disabled)
+- `ASSISTANT_BOT_NOTIFY_TOKEN` — bearer token
+- `ASSISTANT_BOT_NOTIFY_TARGETS` — JSON object of alias (`[a-z0-9_-]+`) to chat id, e.g. `{"home": 12, "anton": 7}`; a chat can be direct or a group
+- `ASSISTANT_BOT_NOTIFY_TMP_DIR` — upload dir (default `/data/tmp`); must not be the DeltaChat blob dir
+- `ASSISTANT_BOT_NOTIFY_RATE_PER_MINUTE` — per target (default 30)
+
+`POST /api/notify` with `Authorization: Bearer <token>` and form fields `target`, `text` (up to 2000 characters; optional with a file), `voice` (`1` sends audio as a voice message) and `file` (one file, multipart only):
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -d target=home --data-urlencode "text=Door open" http://127.0.0.1:8091/api/notify
+curl -H "Authorization: Bearer $TOKEN" --form-string target=home --form-string "text=Motion" -F file=@snap.jpg http://127.0.0.1:8091/api/notify
+```
+
+- Files up to 20 MB. The type is detected from the content: JPEG, PNG, GIF, WebP images; MP3, Ogg (Opus/Vorbis), M4A/AAC, WAV audio.
+- Errors: 401 bad token, 400 unknown target / too long text / empty request, 413 too large, 415 unsupported body or file type, 429 rate limit, 502 send failed.
+- Sent notifications and reminders are stored in chat memory as the bot's own messages, so the bot knows what a reply refers to. Attachments are analyzed like incoming media (in groups too) and stored as text; the voice transcript is not posted to the chat.
+
 ## DeltaChat RPC
 
 DeltaChat access uses `github.com/chatmail/rpc-client-go/v2` behind `internal/deltachat.Client`. The bot starts `deltachat-rpc-server` via the library’s `IOTransport` (same approach as the [echobot example](https://github.com/chatmail/rpc-client-go/blob/main/examples/echobot_full/echobot.go)). Application code outside `internal/deltachat` should not import Chatmail RPC types directly.

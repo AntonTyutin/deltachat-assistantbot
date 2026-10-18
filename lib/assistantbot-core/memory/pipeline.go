@@ -66,6 +66,15 @@ func (p *Pipeline) EnsureChat(ctx context.Context, message transport.Message) er
 	})
 }
 
+// ChatIsGroup reports whether a stored chat is a group. A chat the bot has not seen yet is not a group.
+func (p *Pipeline) ChatIsGroup(ctx context.Context, chatID string) (bool, error) {
+	chat, ok, err := p.store.GetChat(ctx, chatID)
+	if err != nil || !ok {
+		return false, err
+	}
+	return chat.IsGroup, nil
+}
+
 func (p *Pipeline) ProcessMessage(ctx context.Context, message transport.Message) (storage.Topic, error) {
 	return p.ProcessNewMessage(ctx, message)
 }

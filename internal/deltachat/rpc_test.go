@@ -131,13 +131,13 @@ func TestRPCClientUnsupportedActions(t *testing.T) {
 			t.Fatalf("%s: expected unsupported capability error, got %v", tc.name, tc.err)
 		}
 	}
+}
 
-	_, err := client.SendMedia(t.Context(), transport.MediaMessage{})
-	if err == nil {
-		t.Fatal("send_media: expected unsupported error")
-	}
-	if !isUnsupportedCapability(err) {
-		t.Fatalf("send_media: expected unsupported capability error, got %v", err)
+func TestRPCClientSendMediaRequiresRunningClient(t *testing.T) {
+	client := NewRPCClient("", t.TempDir())
+	_, err := client.SendMedia(t.Context(), transport.MediaMessage{ChatID: "1", MediaPath: "/tmp/a.png", MediaType: transport.MediaTypeImage})
+	if err == nil || isUnsupportedCapability(err) {
+		t.Fatalf("expected not running error, got %v", err)
 	}
 }
 
@@ -168,5 +168,36 @@ func TestConvertAttachments(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestMediaViewtype(t *testing.T) {
+	for mediaType, want := range map[string]chatmail.Viewtype{
+		transport.MediaTypeImage: chatmail.ViewtypeImage,
+		transport.MediaTypeGif:   chatmail.ViewtypeGif,
+		transport.MediaTypeAudio: chatmail.ViewtypeAudio,
+		transport.MediaTypeVoice: chatmail.ViewtypeVoice,
+		"":                       chatmail.ViewtypeFile,
+	} {
+		got, err := mediaViewtype(mediaType)
+		if err != nil || got != want {
+			t.Errorf("mediaViewtype(%q) = %q, %v; want %q", mediaType, got, err, want)
+		}
+	}
+	if _, err := mediaViewtype("video"); err == nil {
+		t.Error("expected error for unsupported media type")
+	}
+}
+
+func TestChatTypeName(t *testing.T) {
+	for chatType, want := range map[chatmail.ChatType]string{
+		chatmail.ChatTypeSingle:       "direct",
+		chatmail.ChatTypeGroup:        "group",
+		chatmail.ChatTypeMailinglist:  "mailinglist",
+		chatmail.ChatTypeOutBroadcast: "broadcast",
+	} {
+		if got := chatTypeName(chatType); got != want {
+			t.Errorf("chatTypeName(%q) = %q, want %q", chatType, got, want)
+		}
 	}
 }

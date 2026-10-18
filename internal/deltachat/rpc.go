@@ -248,10 +248,119 @@ func (c *RPCClient) SetTyping(context.Context, TypingState) error {
 	}
 }
 
-func (c *RPCClient) SendMedia(context.Context, MediaMessage) (string, error) {
-	return "", transport.UnsupportedCapabilityError{
-		Capability: transport.CapabilitySendMedia,
-		Transport:  "deltachat",
+// SendMedia sends a local file with an optional caption. Core copies a file from outside
+// its blob dir into the blob dir, so the caller may remove MediaPath after the call.
+func (c *RPCClient) SendMedia(ctx context.Context, media MediaMessage) (string, error) {
+	if c.rpc == nil {
+		return "", fmt.Errorf("deltachat client is not running")
+	}
+	if media.MediaPath == "" {
+		return "", fmt.Errorf("deltachat send media: only local files are supported")
+	}
+	chatID, err := parseUint32(media.ChatID)
+	if err != nil {
+		return "", err
+	}
+	viewtype, err := mediaViewtype(media.MediaType)
+	if err != nil {
+		return "", err
+	}
+	file := media.MediaPath
+	data := chatmail.MessageData{File: &file, Viewtype: &viewtype}
+	if media.Caption != "" {
+		caption := media.Caption
+		data.Text = &caption
+	}
+	if media.FileName != "" {
+		name := media.FileName
+		data.Filename = &name
+	}
+	if media.ReplyToID != "" {
+		replyToID, err := parseUint32(media.ReplyToID)
+		if err != nil {
+			return "", err
+		}
+		data.QuotedMessageId = &replyToID
+	}
+	messageID, err := c.rpc.SendMsg(c.accountID, chatID, data)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatUint(uint64(messageID), 10), nil
+}
+
+func mediaViewtype(mediaType string) (chatmail.Viewtype, error) {
+	switch mediaType {
+	case transport.MediaTypeImage:
+		return chatmail.ViewtypeImage, nil
+	case transport.MediaTypeGif:
+		return chatmail.ViewtypeGif, nil
+	case transport.MediaTypeAudio:
+		return chatmail.ViewtypeAudio, nil
+	case transport.MediaTypeVoice:
+		return chatmail.ViewtypeVoice, nil
+	case "":
+		return chatmail.ViewtypeFile, nil
+	default:
+		return "", fmt.Errorf("deltachat send media: unsupported media type %q", mediaType)
+	}
+}
+
+// ChatInfo is one entry of the bot's chat list.
+type ChatInfo struct {
+	ID       uint32 `json:"id"`
+	Type     string `json:"type"`
+	Name     string `json:"name"`
+	Archived bool   `json:"archived,omitempty"`
+}
+
+// chatlistArchivedOnly is DC_GCL_ARCHIVED_ONLY.
+const chatlistArchivedOnly uint32 = 0x01
+
+// ListChats returns the chats of the running bot account, archived ones included.
+func (c *RPCClient) ListChats(ctx context.Context) (chats []ChatInfo, err error) {
+	if c.rpc == nil {
+		return nil, fmt.Errorf("deltachat client is not running")
+	}
+	defer recoverRPCPanic(&err)
+
+	active, err := c.rpc.GetChatlistEntries(c.accountID, nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	archivedFlag := chatlistArchivedOnly
+	archived, err := c.rpc.GetChatlistEntries(c.accountID, &archivedFlag, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range append(active, archived...) {
+		if id <= chatIDLastSpecial {
+			continue
+		}
+		chat, err := c.rpc.GetBasicChatInfo(c.accountID, id)
+		if err != nil {
+			return nil, err
+		}
+		chats = append(chats, ChatInfo{ID: id, Type: chatTypeName(chat.ChatType), Name: chat.Name, Archived: chat.Archived})
+	}
+	return chats, nil
+}
+
+// chatIDLastSpecial is DC_CHAT_ID_LAST_SPECIAL; lower ids are placeholders such as the archive link.
+const chatIDLastSpecial uint32 = 9
+
+func chatTypeName(chatType chatmail.ChatType) string {
+	switch chatType {
+	case chatmail.ChatTypeSingle:
+		return "direct"
+	case chatmail.ChatTypeGroup:
+		return "group"
+	case chatmail.ChatTypeMailinglist:
+		return "mailinglist"
+	case chatmail.ChatTypeOutBroadcast, chatmail.ChatTypeInBroadcast:
+		return "broadcast"
+	default:
+		return strings.ToLower(string(chatType))
 	}
 }
 

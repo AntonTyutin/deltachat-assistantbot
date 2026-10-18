@@ -27,6 +27,12 @@ type App struct {
 	media           *media.Enricher
 	transcriptLabel string
 	seenMedia       *seenSet
+
+	// pending tracks background storage of reminders and notifications; pendingClosed
+	// (under pendingMu) stops new work once shutdown waits for it.
+	pending       sync.WaitGroup
+	pendingMu     sync.Mutex
+	pendingClosed bool
 }
 
 func New(messenger transport.Messenger, memoryPipeline *memory.Pipeline, replyService *reply.Service, logger *slog.Logger, recorder metrics.Recorder, opts ...Option) *App {
@@ -57,8 +63,12 @@ func (a *App) RunChatMemory(ctx context.Context, chatID string, fn func(context.
 
 func (a *App) DeliverDueReminders(ctx context.Context, now time.Time) error {
 	return a.memory.DeliverDueReminders(ctx, now, func(ctx context.Context, chatID, text string) error {
-		_, err := a.messenger.SendText(ctx, transport.OutboundMessage{ChatID: chatID, Text: text})
-		return err
+		id, err := a.messenger.SendText(ctx, transport.OutboundMessage{ChatID: chatID, Text: text})
+		if err != nil {
+			return err
+		}
+		a.storeOutbound(ctx, chatID, id, text)
+		return nil
 	})
 }
 

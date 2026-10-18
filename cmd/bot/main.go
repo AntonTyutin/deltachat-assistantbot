@@ -48,6 +48,7 @@ func newRootCommand(ctx context.Context, logger *slog.Logger) *cobra.Command {
 	root.AddCommand(newInviteLinkCommand(ctx))
 	root.AddCommand(newEditProfileCommand(ctx))
 	root.AddCommand(newRunCommand(ctx, logger))
+	root.AddCommand(newListChatsCommand(ctx))
 	return root
 }
 

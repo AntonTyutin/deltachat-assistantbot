@@ -87,6 +87,14 @@ type TypingState struct {
 	ExpiresAt *time.Time
 }
 
+// MediaMessage.MediaType values. The transport maps them to its own message types.
+const (
+	MediaTypeImage = "image"
+	MediaTypeGif   = "gif"
+	MediaTypeAudio = "audio"
+	MediaTypeVoice = "voice"
+)
+
 type MediaMessage struct {
 	ChatID     string `json:"chat_id"`
 	Caption    string `json:"caption,omitempty"`

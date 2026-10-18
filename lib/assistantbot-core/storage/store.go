@@ -219,6 +219,27 @@ func (s *Store) UpsertChat(ctx context.Context, chat Chat) error {
 	return err
 }
 
+// GetChat returns the stored chat, or false when the bot has not seen it yet.
+func (s *Store) GetChat(ctx context.Context, chatID string) (Chat, bool, error) {
+	var chat Chat
+	var isGroup int
+	var updatedAt string
+	err := s.db.QueryRowContext(ctx, `SELECT id, is_group, title, updated_at FROM chats WHERE id = ?`, chatID).
+		Scan(&chat.ID, &isGroup, &chat.Title, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Chat{}, false, nil
+	}
+	if err != nil {
+		return Chat{}, false, err
+	}
+	chat.IsGroup = isGroup != 0
+	chat.UpdatedAt, err = time.Parse(time.RFC3339Nano, updatedAt)
+	if err != nil {
+		return Chat{}, false, err
+	}
+	return chat, true, nil
+}
+
 func (s *Store) ListChats(ctx context.Context) ([]Chat, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, is_group, title, updated_at FROM chats ORDER BY updated_at DESC`)
 	if err != nil {
