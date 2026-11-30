@@ -84,9 +84,13 @@ func (c *OpenRouterClient) withModelRetry(ctx context.Context, task string, run 
 		}
 		c.logger.WarnContext(ctx, "llm attempt failed", "task", task, "model", model, "attempt", attempt, "error", err)
 		errs = append(errs, fmt.Errorf("attempt %d (%s): %w", attempt, model, err))
+		if IsToolRejected(err) {
+			c.logger.WarnContext(ctx, "llm retry stopped: tool rejected by provider", "task", task, "attempt", attempt)
+			break
+		}
 	}
 
 	finalErr := allModelsFailedError(task, errs)
-	c.logger.ErrorContext(ctx, "llm failed after all retry attempts", "task", task, "models", models, "attempts", maxAttempts, "error", finalErr)
+	c.logger.ErrorContext(ctx, "llm failed after all retry attempts", "task", task, "models", models, "attempts", len(errs), "error", finalErr)
 	return finalErr
 }

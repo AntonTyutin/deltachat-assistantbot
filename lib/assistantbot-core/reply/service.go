@@ -22,6 +22,10 @@ import (
 
 const failureReply = "😵"
 
+// toolsUnavailableNote tells the model that tools (web search, memory, MCP) could not be used
+// for this reply, so it answers from its own knowledge instead of failing silently.
+const toolsUnavailableNote = "Tools (web search, web fetch, memory and other tools) are temporarily unavailable for this reply. Answer from your own knowledge. If the request needs fresh data or a tool action, briefly say you cannot do it right now."
+
 type MemoryReader interface {
 	RecentMessages(ctx context.Context, chatID string, limit int) ([]storage.Message, error)
 	GetProfile(ctx context.Context, participantID string) (storage.ParticipantProfile, bool, error)
@@ -182,6 +186,15 @@ func (s *Service) generate(ctx context.Context, message transport.Message, topic
 		tracker := newReplyToolTracker(s.recorder)
 		defer tracker.flush()
 		text, err := s.generateWithTools(ctx, payload, tools, tracker.wrap(tools.ExecuteTool))
+		if err != nil && llm.IsToolRejected(err) {
+			s.logger.WarnContext(ctx, "reply tools rejected by provider, retrying without tools",
+				"chat_id", message.ChatID,
+				"message_id", message.ID,
+				"error", err,
+			)
+			payload["tools_unavailable"] = toolsUnavailableNote
+			return s.generateJSON(ctx, payload, topic, classification)
+		}
 		if err != nil {
 			if classification.Intent == IntentSummary {
 				return fallbackSummary(topic), nil
@@ -201,6 +214,10 @@ func (s *Service) generate(ctx context.Context, message transport.Message, topic
 		return reply, nil
 	}
 
+	return s.generateJSON(ctx, payload, topic, classification)
+}
+
+func (s *Service) generateJSON(ctx context.Context, payload map[string]any, topic storage.Topic, classification Classification) (string, error) {
 	raw, err := s.llm.CompleteJSON(ctx, llm.TaskGenerateChatReply, payload, `{"reply":"short chat message in the language of the conversation"}`)
 	if err != nil {
 		if classification.Intent == IntentSummary {

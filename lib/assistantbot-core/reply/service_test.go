@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	openai "github.com/sashabaranov/go-openai"
+
 	"github.com/AntonTyutin/assistantbot-core/llm"
 	"github.com/AntonTyutin/assistantbot-core/llm/prompts"
 	"github.com/AntonTyutin/assistantbot-core/memory"
@@ -147,6 +149,90 @@ type taskFailClient struct {
 func (c taskFailClient) CompleteJSON(ctx context.Context, task string, input any, schema string) (json.RawMessage, error) {
 	if task == c.failTask {
 		return nil, fmt.Errorf("%w for task %q: %w", llm.ErrAllModelsFailed, task, errors.New("429 Too Many Requests"))
+	}
+	return c.StaticClient.CompleteJSON(ctx, task, input, schema)
+}
+
+func TestDecideRetriesWithoutToolsWhenToolRejected(t *testing.T) {
+	client := &toolRejectClient{StaticClient: llm.StaticClient{Responses: map[string]json.RawMessage{
+		llm.TaskGenerateChatReply: json.RawMessage(`{"reply":"no web right now, but here is what I know"}`),
+	}}}
+	store := storage.OpenTestDB(t, "test-secret")
+	defer store.Close()
+	pipeline := memory.NewPipeline(store, client, llm.StaticEmbedder{Vector: []float32{0.1, 0.2, 0.3}}, nil, prompts.MustTestRegistry(t), memory.Config{})
+	service := NewService(pipeline, client, prompts.MustTestRegistry(t), []string{"bot"}, nil, nil, nil, 20)
+
+	outbound, _, err := service.Decide(context.Background(), transport.Message{
+		ID:       "m1",
+		ChatID:   "chat-1",
+		SenderID: "user-1",
+		Text:     "bot, what is on this page?",
+		IsGroup:  true,
+	}, storage.Topic{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outbound == nil || outbound.Text != "no web right now, but here is what I know" {
+		t.Fatalf("expected fallback reply without tools, got %+v", outbound)
+	}
+	if client.chatCalls != 1 {
+		t.Fatalf("expected 1 ChatWithTools call, got %d", client.chatCalls)
+	}
+	payload, ok := client.replyInput.(map[string]any)
+	if !ok || payload["tools_unavailable"] == nil {
+		t.Fatalf("expected tools_unavailable note in payload, got %#v", client.replyInput)
+	}
+}
+
+func TestDecideReturnsFailureReplyOnNonToolChatError(t *testing.T) {
+	client := &toolRejectClient{
+		StaticClient: llm.StaticClient{Responses: map[string]json.RawMessage{
+			llm.TaskGenerateChatReply: json.RawMessage(`{"reply":"should not be used"}`),
+		}},
+		chatErr: &llm.HTTPError{StatusCode: 503, Body: "provider unavailable"},
+	}
+	store := storage.OpenTestDB(t, "test-secret")
+	defer store.Close()
+	pipeline := memory.NewPipeline(store, client, llm.StaticEmbedder{Vector: []float32{0.1, 0.2, 0.3}}, nil, prompts.MustTestRegistry(t), memory.Config{})
+	service := NewService(pipeline, client, prompts.MustTestRegistry(t), []string{"bot"}, nil, nil, nil, 20)
+
+	outbound, _, err := service.Decide(context.Background(), transport.Message{
+		ID:       "m1",
+		ChatID:   "chat-1",
+		SenderID: "user-1",
+		Text:     "bot, answer please",
+		IsGroup:  true,
+	}, storage.Topic{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outbound == nil || outbound.Text != failureReply {
+		t.Fatalf("expected %q, got %+v", failureReply, outbound)
+	}
+	if client.replyInput != nil {
+		t.Fatal("expected no fallback CompleteJSON call for non-tool error")
+	}
+}
+
+type toolRejectClient struct {
+	llm.StaticClient
+	chatErr    error
+	chatCalls  int
+	replyInput any
+}
+
+func (c *toolRejectClient) ChatWithTools(_ context.Context, task string, _ []openai.ChatCompletionMessage, _ []llm.ToolDefinition, _ llm.ToolExecutorFunc) (string, error) {
+	c.chatCalls++
+	err := c.chatErr
+	if err == nil {
+		err = &llm.HTTPError{StatusCode: 403, Body: `{"error":{"message":"Tool 'openrouter:web_fetch' is blocked by this workspace's server tool policy."}}`}
+	}
+	return "", fmt.Errorf("%w for task %q: %w", llm.ErrAllModelsFailed, task, err)
+}
+
+func (c *toolRejectClient) CompleteJSON(ctx context.Context, task string, input any, schema string) (json.RawMessage, error) {
+	if task == llm.TaskGenerateChatReply {
+		c.replyInput = input
 	}
 	return c.StaticClient.CompleteJSON(ctx, task, input, schema)
 }

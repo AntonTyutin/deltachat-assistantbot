@@ -137,7 +137,7 @@ func (c *OpenRouterClient) postChatCompletion(ctx context.Context, httpClient *h
 		return openai.ChatCompletionResponse{}, err
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return openai.ChatCompletionResponse{}, fmt.Errorf("chat completion http %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return openai.ChatCompletionResponse{}, &HTTPError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(respBody))}
 	}
 
 	var out openai.ChatCompletionResponse
